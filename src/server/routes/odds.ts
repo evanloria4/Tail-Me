@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import prisma from '../db';
 import { requireAuth } from '../middleware/auth';
 import {
@@ -27,6 +27,16 @@ import {
 import { decodeShareCode, ShareLinkError } from '../fanduelShare';
 import { eventSelections, fanduelEventId } from '../fanduelEvents';
 import { MAX_GAME_MS } from '../../shared/live';
+import { isValidAmerican } from '../../shared/odds';
+import {
+  extraMarketKeys,
+  fanduelMarkets,
+  findGame,
+  matchLeg,
+  ReadSlip,
+  ScreenshotImportResult,
+} from '../../shared/screenshotImport';
+import { readSlip, SLIP_IMAGE_MAX_BYTES, SlipReadError } from '../slipReader';
 
 // Live odds for the bet picker. Every call can cost Odds API credits, so it's
 // signed-in users only and only whitelisted markets.
@@ -340,3 +350,92 @@ router.post('/import', async (req, res) => {
 });
 
 export default router;
+
+/**
+ * Builds a slip from a screenshot of a bet slip (any book). Claude reads the
+ * legs (slipReader), then each is found in FanDuel's odds: its game by the
+ * printed teams (a prop with no teams printed tries the other legs' games),
+ * game lines from the cached games, props and alt lines by loading just
+ * those markets for that game (~1 credit each, cached). Only exact matches
+ * (side, line, player) count; the rest come back as `missed` to pick by hand.
+ */
+router.post(
+  '/screenshot',
+  express.raw({ type: 'image/*', limit: SLIP_IMAGE_MAX_BYTES }),
+  async (req, res) => {
+    let slip: ReadSlip;
+    try {
+      slip = await readSlip(req.user!.id, req.body);
+    } catch (err) {
+      if (err instanceof SlipReadError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    try {
+      const sports = await prisma.sport.findMany({
+        where: { active: true },
+        select: { key: true },
+      });
+      const games = (
+        await Promise.all(sports.map((s) => getGames(s.key)))
+      ).flat();
+      const now = Date.now();
+      // The game each leg is on; props printed without teams borrow one
+      const legGames = slip.legs.map((leg) => findGame(games, leg, now));
+      const known = [...new Set(legGames.filter((g): g is OddsGame => !!g))];
+      const gameFor = (i: number) =>
+        legGames[i] ?? (known.length === 1 ? known[0] : null);
+
+      // Load only the extra markets each game needs, one call per game
+      const wantedByGame = new Map<string, Set<string>>();
+      slip.legs.forEach((leg, i) => {
+        const game = gameFor(i);
+        if (!game) return;
+        const allowed = pickerMarketKeys(game.sportKey);
+        const keys = extraMarketKeys(leg).filter((k) => allowed.has(k));
+        if (!keys.length) return;
+        const set = wantedByGame.get(game.id) ?? new Set<string>();
+        keys.forEach((k) => set.add(k));
+        wantedByGame.set(game.id, set);
+      });
+      const extras = new Map<string, Record<string, OddsOutcome[]>>();
+      await Promise.all(
+        [...wantedByGame].map(async ([id, keys]) => {
+          const game = games.find((g) => g.id === id)!;
+          const event = await getEventMarkets(game.sportKey, id, [...keys]);
+          extras.set(id, event.books[LIVE_ODDS_BOOK]?.markets ?? {});
+        })
+      );
+
+      const picks: ImportedPick[] = [];
+      const missed: string[] = [];
+      slip.legs.forEach((leg, i) => {
+        const game = gameFor(i);
+        const hit =
+          game && matchLeg(leg, fanduelMarkets(game, extras.get(game.id)));
+        if (game && hit) picks.push({ game: bare(game), ...hit });
+        else missed.push(leg.text);
+      });
+      console.info(
+        `Screenshot import: ${picks.length}/${slip.legs.length} legs (${slip.book ?? 'unknown book'})`
+      );
+      const result: ScreenshotImportResult = {
+        picks,
+        missed,
+        slipOdds:
+          slip.legs.length > 1 &&
+          slip.slipOdds != null &&
+          isValidAmerican(slip.slipOdds)
+            ? slip.slipOdds
+            : null,
+        book: slip.book,
+      };
+      res.json(result);
+    } catch (err) {
+      sendOddsError(res, err);
+    }
+  }
+);

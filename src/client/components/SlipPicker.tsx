@@ -59,6 +59,7 @@ import SeriesPicker from './SeriesPicker';
 import CustomLeg from './CustomLeg';
 import SignedInput from './SignedInput';
 import SlipImport from './SlipImport';
+import ScreenshotImport from './ScreenshotImport';
 import { BookChip, LiveBadge } from './SlipParts';
 import useNow from '../lib/useNow';
 
@@ -1354,11 +1355,19 @@ export default function SlipPicker({
           Live odds and lines from {bookName}
         </p>
         {!group && !edit && (
-          <SlipImport
-            bookName={bookName}
-            onPicks={addPicks}
-            onDone={() => setStep('review')}
-          />
+          <>
+            <ScreenshotImport
+              bookName={bookName}
+              onPicks={addPicks}
+              onSlipOdds={(odds) => setSlipOdds(String(odds))}
+              onDone={() => setStep('review')}
+            />
+            <SlipImport
+              bookName={bookName}
+              onPicks={addPicks}
+              onDone={() => setStep('review')}
+            />
+          </>
         )}
         {onlyGame ? (
           <p className="rounded-xl bg-emerald-500/10 px-3 py-2 text-sm font-semibold text-emerald-400">
