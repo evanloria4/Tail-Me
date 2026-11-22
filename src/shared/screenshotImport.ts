@@ -65,27 +65,52 @@ export const readSlipSchema = z.object({
 });
 export type ReadSlip = z.infer<typeof readSlipSchema>;
 
+/**
+ * Why a leg wasn't found: its game isn't in our lists (or the teams weren't
+ * recognized), we don't carry that kind of bet, or the game is there but
+ * FanDuel isn't offering that exact side / line / player right now.
+ */
+export type MissReason = 'game' | 'market' | 'line';
+export type MissedLeg = { text: string; reason: MissReason };
+
+export const MISS_REASONS: Record<MissReason, string> = {
+  game: 'Couldn’t find this game in our upcoming or live games',
+  market: 'We don’t carry this kind of bet yet',
+  line: 'FanDuel isn’t offering this exact line right now',
+};
+
 export type ScreenshotImportResult = {
   /** Matched picks, in the slip's order */
   picks: ImportedPick[];
-  /** Legs read that we couldn't find in the odds, as printed */
-  missed: string[];
+  /** Legs read that we couldn't find in the odds */
+  missed: MissedLeg[];
   /** The slip's price, when it's a parlay and it was printed */
   slipOdds: number | null;
   /** The book named on the screenshot */
   book: string | null;
 };
 
-/** "Cowboys" or "Dallas Cowboys" against "Dallas Cowboys": whole-word match */
-export function teamMatches(gameTeam: string, read: string): boolean {
+const nickname = (s: string) => s.split(' ').pop() ?? '';
+
+/**
+ * How well a printed team names one of ours: 2 for the full name or a
+ * whole-word part of it ("Cowboys", "Dallas Cowboys"), 1 for only the same
+ * nickname under a short city ("NY Knicks", "LA Clippers"), else 0.
+ */
+export function teamScore(gameTeam: string, read: string): 0 | 1 | 2 {
   const a = normName(gameTeam);
   const b = normName(read);
-  if (!a || !b) return false;
-  if (a === b) return true;
+  if (!a || !b) return 0;
   const within = (long: string, short: string) =>
     ` ${long} `.includes(` ${short} `);
-  return within(a, b) || within(b, a);
+  if (a === b || within(a, b) || within(b, a)) return 2;
+  const nick = nickname(a);
+  return nick.length > 2 && nick === nickname(b) ? 1 : 0;
 }
+
+/** Whether a printed team is one of ours, nickname matches included */
+export const teamMatches = (gameTeam: string, read: string) =>
+  teamScore(gameTeam, read) > 0;
 
 /**
  * The game a leg is on: both printed teams when there are two, else the
@@ -98,18 +123,20 @@ export function findGame<G extends ImportGame>(
   now: number
 ): G | null {
   const named = [leg.awayTeam, leg.homeTeam].filter((t): t is string => !!t);
-  const sides = (g: G) => [g.awayTeam, g.homeTeam];
-  let found: G[] = [];
-  if (named.length === 2) {
-    found = games.filter((g) =>
-      named.every((t) => sides(g).some((s) => teamMatches(s, t)))
-    );
-  }
+  const best = (g: G, t: string) =>
+    Math.max(teamScore(g.awayTeam, t), teamScore(g.homeTeam, t));
+  /** Games every team names, full-name matches before nickname-only ones */
+  const matching = (teams: string[]) => {
+    const scored = games
+      .map((g) => ({ g, scores: teams.map((t) => best(g, t)) }))
+      .filter(({ scores }) => scores.every((n) => n > 0));
+    const strong = scored.filter(({ scores }) => scores.every((n) => n === 2));
+    return (strong.length ? strong : scored).map(({ g }) => g);
+  };
+  let found: G[] = named.length === 2 ? matching(named) : [];
   if (!found.length) {
     const one = leg.team ?? (named.length === 1 ? named[0] : null);
-    if (one) {
-      found = games.filter((g) => sides(g).some((s) => teamMatches(s, one)));
-    }
+    if (one) found = matching([one]);
   }
   if (!found.length) return null;
   // Games longer than ~5h ago are over; rank by distance from now

@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { apiErrorMessage } from '../lib/api';
 import importScreenshot from '../lib/screenshot';
 import { Selection, toSelection } from '../lib/slip';
+import { MISS_REASONS, MissedLeg } from '../../shared/screenshotImport';
 
 // "Upload a screenshot": builds the slip from a picture of a bet slip from
 // any book. The server reads it and finds each leg in the live odds; legs it
@@ -44,7 +45,7 @@ export default function ScreenshotImport({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Legs read but not found, after a partial match */
-  const [missed, setMissed] = useState<string[] | null>(null);
+  const [missed, setMissed] = useState<MissedLeg[] | null>(null);
   const [found, setFound] = useState(0);
   /** First time on this device: a "New" card introduces the button */
   const [intro, setIntro] = useState(() => !introSeen());
@@ -159,9 +160,14 @@ export default function ScreenshotImport({
               : `Couldn’t find ${missed.length === 1 ? 'this leg' : 'these legs'} on ${bookName}:`}
           </p>
           <ul className="mt-1 list-disc pl-5 text-gray-300">
-            {missed.map((text, i) => (
+            {missed.map((leg, i) => (
               // eslint-disable-next-line react/no-array-index-key
-              <li key={i}>{text}</li>
+              <li key={i}>
+                {leg.text}
+                <span className="block text-xs text-gray-500">
+                  {MISS_REASONS[leg.reason]}
+                </span>
+              </li>
             ))}
           </ul>
           <p className="mt-1 text-xs text-gray-400">

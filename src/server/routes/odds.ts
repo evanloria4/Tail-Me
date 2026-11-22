@@ -10,6 +10,7 @@ import {
 import {
   LIVE_ODDS_BOOK,
   OddsGame,
+  gameMarkets,
   OddsOutcome,
   pickerMarketKeys,
 } from '../../shared/markets';
@@ -33,6 +34,9 @@ import {
   fanduelMarkets,
   findGame,
   matchLeg,
+  legMarketKeys,
+  MissedLeg,
+  MissReason,
   ReadSlip,
   ScreenshotImportResult,
 } from '../../shared/screenshotImport';
@@ -411,16 +415,40 @@ router.post(
       );
 
       const picks: ImportedPick[] = [];
-      const missed: string[] = [];
+      const missed: MissedLeg[] = [];
       slip.legs.forEach((leg, i) => {
         const game = gameFor(i);
         const hit =
           game && matchLeg(leg, fanduelMarkets(game, extras.get(game.id)));
-        if (game && hit) picks.push({ game: bare(game), ...hit });
-        else missed.push(leg.text);
+        if (game && hit) {
+          picks.push({ game: bare(game), ...hit });
+          return;
+        }
+        const keys = legMarketKeys(leg);
+        let reason: MissReason = 'line';
+        if (
+          !keys.length ||
+          (game &&
+            !keys.some(
+              (k) =>
+                gameMarkets(game.sportKey).includes(k) ||
+                pickerMarketKeys(game.sportKey).has(k)
+            ))
+        ) {
+          reason = 'market';
+        } else if (!game) reason = 'game';
+        missed.push({ text: leg.text, reason });
       });
+      // What was read and why legs missed, to tune the matching
       console.info(
-        `Screenshot import: ${picks.length}/${slip.legs.length} legs (${slip.book ?? 'unknown book'})`
+        `Screenshot import: ${picks.length}/${slip.legs.length} legs (${slip.book ?? 'unknown book'})`,
+        JSON.stringify(
+          slip.legs.map((leg, i) => ({
+            ...leg,
+            game: gameFor(i)?.id ?? null,
+            missed: missed.find((m) => m.text === leg.text)?.reason ?? null,
+          }))
+        )
       );
       const result: ScreenshotImportResult = {
         picks,

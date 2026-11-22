@@ -78,7 +78,7 @@ For each leg (selection) on the slip, fill in one entry in "legs", in the order 
 - text: the leg as printed, short (e.g. "Jalen Hurts Over 224.5 Passing Yards").
 - kind: moneyline, spread, total (game total points/goals), team_total (one team's points), player_prop, or other (anything else: quarters, halves, specials, futures).
 - awayTeam / homeTeam: the matchup the leg is on, as printed ("Eagles @ Cowboys" means away Eagles, home Cowboys; "A vs B" with no @ means A away). Same-game parlays often print the matchup once: copy it onto every leg. Null if not shown.
-- team: the team picked, for moneyline, spread and team_total.
+- team: the team picked, for moneyline, spread and team_total. For player props, the player's team if printed, or if you know it for sure; else null.
 - player: the player's full name for player props.
 - stat: for player props, the market: ${PROP_MARKETS.join(', ')}. "To score a touchdown" = player_anytime_td, "to record a double-double" = player_double_double, "3-pointers made" = player_threes. Null if none fits (then kind is other).
 - side: over or under; yes for one-sided props (anytime TD/goal, double-double, triple-double); null for moneylines and spreads.

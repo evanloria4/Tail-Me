@@ -8,6 +8,7 @@ import {
   ReadLeg,
   readSlipSchema,
   teamMatches,
+  teamScore,
 } from './screenshotImport';
 
 const leg = (over: Partial<ReadLeg>): ReadLeg => ({
@@ -71,7 +72,8 @@ describe('teamMatches', () => {
   it('takes a full name or a whole-word nickname', () => {
     expect(teamMatches('Dallas Cowboys', 'Dallas Cowboys')).toBe(true);
     expect(teamMatches('Dallas Cowboys', 'Cowboys')).toBe(true);
-    expect(teamMatches('Dallas Cowboys', 'DAL Cowboys')).toBe(false);
+    expect(teamMatches('Dallas Cowboys', 'DAL Cowboys')).toBe(true);
+    expect(teamMatches('Dallas Cowboys', 'DAL')).toBe(false);
     expect(teamMatches('Hawaii Rainbow Warriors', "Hawai'i")).toBe(true);
   });
   it("doesn't match part of a word", () => {
@@ -79,7 +81,36 @@ describe('teamMatches', () => {
   });
 });
 
+describe('teamScore', () => {
+  it('ranks full names over nickname-only matches', () => {
+    expect(teamScore('New York Knicks', 'New York Knicks')).toBe(2);
+    expect(teamScore('New York Knicks', 'Knicks')).toBe(2);
+    expect(teamScore('New York Knicks', 'NY Knicks')).toBe(1);
+    expect(teamScore('Los Angeles Clippers', 'LA Clippers')).toBe(1);
+    expect(teamScore('Boston Celtics', 'NY Knicks')).toBe(0);
+  });
+});
+
 describe('findGame', () => {
+  it('takes short city names like NY and LA', () => {
+    const nba = [
+      game('k', 'New York Knicks', 'Boston Celtics', '2026-11-22T19:00:00Z'),
+    ];
+    expect(
+      findGame(
+        nba,
+        leg({ awayTeam: 'NY Knicks', homeTeam: 'BOS Celtics' }),
+        NOW
+      )?.id
+    ).toBe('k');
+  });
+  it('prefers a full-name match over a shared nickname', () => {
+    const cfb = [
+      game('lsu', 'LSU Tigers', 'Alabama Crimson Tide', '2026-11-22T19:00:00Z'),
+      game('aub', 'Auburn Tigers', 'Georgia Bulldogs', '2026-11-22T19:00:00Z'),
+    ];
+    expect(findGame(cfb, leg({ team: 'Auburn Tigers' }), NOW)?.id).toBe('aub');
+  });
   it('matches both printed teams and skips games already played', () => {
     const g = findGame(
       games,
