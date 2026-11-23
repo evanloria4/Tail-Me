@@ -34,6 +34,7 @@ import {
   fanduelMarkets,
   findGame,
   matchLeg,
+  legAsRead,
   legMarketKeys,
   MissedLeg,
   MissReason,
@@ -416,28 +417,34 @@ router.post(
 
       const picks: ImportedPick[] = [];
       const missed: MissedLeg[] = [];
+      const how: ('exact' | 'asRead' | MissReason)[] = [];
       slip.legs.forEach((leg, i) => {
         const game = gameFor(i);
-        const hit =
-          game && matchLeg(leg, fanduelMarkets(game, extras.get(game.id)));
-        if (game && hit) {
-          picks.push({ game: bare(game), ...hit });
-          return;
-        }
         const keys = legMarketKeys(leg);
-        let reason: MissReason = 'line';
-        if (
-          !keys.length ||
-          (game &&
-            !keys.some(
+        const carried =
+          keys.length > 0 &&
+          (!game ||
+            keys.some(
               (k) =>
                 gameMarkets(game.sportKey).includes(k) ||
                 pickerMarketKeys(game.sportKey).has(k)
-            ))
-        ) {
-          reason = 'market';
-        } else if (!game) reason = 'game';
+            ));
+        let reason: MissReason = 'game';
+        if (!carried) reason = 'market';
+        else if (game) {
+          const markets = fanduelMarkets(game, extras.get(game.id));
+          // FanDuel's own listing first (one-tap Tail), else as read
+          const exact = matchLeg(leg, markets);
+          const read = exact ? null : legAsRead(leg, game, markets);
+          if (exact || read) {
+            picks.push({ game: bare(game), ...(exact ?? read)! });
+            how.push(exact ? 'exact' : 'asRead');
+            return;
+          }
+          reason = 'line';
+        }
         missed.push({ text: leg.text, reason });
+        how.push(reason);
       });
       // What was read and why legs missed, to tune the matching
       console.info(
@@ -446,7 +453,7 @@ router.post(
           slip.legs.map((leg, i) => ({
             ...leg,
             game: gameFor(i)?.id ?? null,
-            missed: missed.find((m) => m.text === leg.text)?.reason ?? null,
+            how: how[i],
           }))
         )
       );

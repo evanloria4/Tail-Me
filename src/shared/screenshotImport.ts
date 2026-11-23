@@ -66,9 +66,9 @@ export const readSlipSchema = z.object({
 export type ReadSlip = z.infer<typeof readSlipSchema>;
 
 /**
- * Why a leg wasn't found: its game isn't in our lists (or the teams weren't
+ * Why a leg wasn't added: its game isn't in our lists (or the teams weren't
  * recognized), we don't carry that kind of bet, or the game is there but
- * FanDuel isn't offering that exact side / line / player right now.
+ * the pick couldn't be pinned down (no line, a team not in the game).
  */
 export type MissReason = 'game' | 'market' | 'line';
 export type MissedLeg = { text: string; reason: MissReason };
@@ -76,7 +76,7 @@ export type MissedLeg = { text: string; reason: MissReason };
 export const MISS_REASONS: Record<MissReason, string> = {
   game: 'Couldn’t find this game in our upcoming or live games',
   market: 'We don’t carry this kind of bet yet',
-  line: 'FanDuel isn’t offering this exact line right now',
+  line: 'Couldn’t read the side or line clearly',
 };
 
 export type ScreenshotImportResult = {
@@ -225,6 +225,97 @@ export function matchLeg(
     }
   }
   return null;
+}
+
+/** Price when a leg's odds weren't printed and the book has nothing close */
+export const DEFAULT_LEG_ODDS = -110;
+
+/**
+ * A leg FanDuel doesn't list exactly (the line moved, an alt it dropped,
+ * another book's number), built from what was read, like a custom leg: the
+ * game, market, team / player, side and line, no book link, so it still
+ * auto-grades and Tail lists it as a per-pick add. Teams use the game's own
+ * names and players the book's spelling when it lists them, so ESPN matches.
+ * The price is the printed one, else the book's nearest line for that pick,
+ * else DEFAULT_LEG_ODDS. Null when it can't be pinned down (no line, a team
+ * that isn't in the game, a bet type we don't carry).
+ */
+export function legAsRead(
+  leg: ReadLeg,
+  game: Pick<OddsGame, 'awayTeam' | 'homeTeam'>,
+  markets: Record<string, OddsOutcome[]>
+): { marketKey: string; outcome: OddsOutcome } | null {
+  const keys = legMarketKeys(leg);
+  if (!keys.length) return null;
+  const marketKey = keys[0];
+  const team = leg.team
+    ? [game.awayTeam, game.homeTeam]
+        .map((t) => ({ t, n: teamScore(t, leg.team!) }))
+        .filter(({ n }) => n > 0)
+        .sort((a, b) => b.n - a.n)[0]?.t
+    : undefined;
+  const side = sideName(leg.side);
+  const hasLine = leg.line != null && Number.isFinite(leg.line);
+
+  let outcome: Omit<OddsOutcome, 'price'>;
+  switch (leg.kind) {
+    case 'moneyline':
+      if (!team) return null;
+      outcome = { name: team };
+      break;
+    case 'spread':
+      if (!team || !hasLine) return null;
+      outcome = { name: team, point: leg.line! };
+      break;
+    case 'total':
+      if (!hasLine || (side !== 'Over' && side !== 'Under')) return null;
+      outcome = { name: side, point: leg.line! };
+      break;
+    case 'team_total':
+      if (!team || !hasLine || (side !== 'Over' && side !== 'Under')) {
+        return null;
+      }
+      outcome = { name: side, player: team, point: leg.line! };
+      break;
+    case 'player_prop': {
+      if (!leg.player || !side) return null;
+      if (side !== 'Yes' && !hasLine) return null;
+      const listed = keys
+        .flatMap((k) => markets[k] ?? [])
+        .find(
+          (o) => o.player && normPlayer(o.player) === normPlayer(leg.player!)
+        );
+      outcome = {
+        name: side,
+        player: listed?.player ?? leg.player,
+        ...(side === 'Yes' ? {} : { point: leg.line! }),
+      };
+      break;
+    }
+    default:
+      return null;
+  }
+
+  let price = leg.odds != null && isValidAmerican(leg.odds) ? leg.odds : null;
+  if (price == null) {
+    // The book's price for the same pick at the nearest line
+    const same = keys
+      .flatMap((k) => markets[k] ?? [])
+      .filter(
+        (o) =>
+          o.name === outcome.name &&
+          (outcome.player == null ||
+            (o.player != null &&
+              normPlayer(o.player) === normPlayer(outcome.player)))
+      )
+      .sort(
+        (a, b) =>
+          Math.abs((a.point ?? 0) - (outcome.point ?? 0)) -
+          Math.abs((b.point ?? 0) - (outcome.point ?? 0))
+      );
+    price = same[0]?.price ?? DEFAULT_LEG_ODDS;
+  }
+  return { marketKey, outcome: { ...outcome, price } };
 }
 
 /** Market keys a leg needs loaded beyond the game lines (props, alt lines) */

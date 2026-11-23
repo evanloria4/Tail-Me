@@ -3,7 +3,9 @@ import type { OddsGame } from './markets';
 import {
   extraMarketKeys,
   fanduelMarkets,
+  DEFAULT_LEG_ODDS,
   findGame,
+  legAsRead,
   matchLeg,
   ReadLeg,
   readSlipSchema,
@@ -220,5 +222,73 @@ describe('readSlipSchema', () => {
         legs: [{ ...base.legs[0], stat: 'player_fumbles' }],
       }).success
     ).toBe(false);
+  });
+});
+
+describe('legAsRead', () => {
+  const markets = fanduelMarkets(eaglesCowboys, {
+    player_pass_yds: [
+      { name: 'Over', player: 'Jalen Hurts', point: 224.5, price: -115 },
+    ],
+  });
+
+  it('keeps a moved prop line, with the book spelling and printed odds', () => {
+    const read = legAsRead(
+      leg({
+        kind: 'player_prop',
+        player: 'jalen hurts',
+        stat: 'player_pass_yds',
+        side: 'over',
+        line: 219.5,
+        odds: -130,
+      }),
+      eaglesCowboys,
+      markets
+    );
+    expect(read).toEqual({
+      marketKey: 'player_pass_yds',
+      outcome: {
+        name: 'Over',
+        player: 'Jalen Hurts',
+        point: 219.5,
+        price: -130,
+      },
+    });
+    expect(read?.outcome.link).toBeUndefined();
+  });
+  it("borrows the nearest line's price when no odds were printed", () => {
+    const read = legAsRead(
+      leg({
+        kind: 'player_prop',
+        player: 'Jalen Hurts',
+        stat: 'player_pass_yds',
+        side: 'over',
+        line: 229.5,
+      }),
+      eaglesCowboys,
+      markets
+    );
+    expect(read?.outcome.price).toBe(-115);
+  });
+  it('uses the game’s team name for spreads, -110 with nothing to go on', () => {
+    const read = legAsRead(
+      leg({ kind: 'spread', team: 'DAL Cowboys', line: 7.5 }),
+      eaglesCowboys,
+      {}
+    );
+    expect(read?.outcome).toEqual({
+      name: 'Dallas Cowboys',
+      point: 7.5,
+      price: DEFAULT_LEG_ODDS,
+    });
+  });
+  it('gives up without a line, or on a team not in the game', () => {
+    expect(
+      legAsRead(leg({ kind: 'total', side: 'over' }), eaglesCowboys, {})
+    ).toBeNull();
+    expect(
+      legAsRead(leg({ kind: 'moneyline', team: 'Lions' }), eaglesCowboys, {})
+    ).toBeNull();
+    expect(legAsRead(leg({ kind: 'other' }), eaglesCowboys, {})).toBeNull();
   });
 });
