@@ -160,6 +160,9 @@ describe('mid-game grading', () => {
 describe('propStat', () => {
   it('maps posted prop labels per sport', () => {
     expect(propStat('americanfootball_nfl', 'Passing Yards')).toBe('passYds');
+    expect(propStat('americanfootball_nfl', 'Rush + Rec Yards')).toBe(
+      'rushRecYds'
+    );
     expect(propStat('americanfootball_ncaaf', 'Anytime TD')).toBe('tds');
     expect(propStat('icehockey_nhl', 'Shots on Goal')).toBe('shots');
     expect(propStat('icehockey_nhl', 'Passing Yards')).toBeUndefined();

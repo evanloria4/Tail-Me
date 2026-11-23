@@ -41,7 +41,12 @@ import {
   ReadSlip,
   ScreenshotImportResult,
 } from '../../shared/screenshotImport';
-import { readSlip, SLIP_IMAGE_MAX_BYTES, SlipReadError } from '../slipReader';
+import {
+  gameForCode,
+  readSlip,
+  SLIP_IMAGE_MAX_BYTES,
+  SlipReadError,
+} from '../slipReader';
 
 // Live odds for the bet picker. Every call can cost Odds API credits, so it's
 // signed-in users only and only whitelisted markets.
@@ -368,9 +373,28 @@ router.post(
   '/screenshot',
   express.raw({ type: 'image/*', limit: SLIP_IMAGE_MAX_BYTES }),
   async (req, res) => {
+    let games: OddsGame[];
+    try {
+      const sports = await prisma.sport.findMany({
+        where: { active: true },
+        select: { key: true },
+      });
+      games = (await Promise.all(sports.map((s) => getGames(s.key))))
+        .flat()
+        .sort((a, b) => a.commenceTime.localeCompare(b.commenceTime));
+    } catch (err) {
+      sendOddsError(res, err);
+      return;
+    }
+    const now = Date.now();
+    // Games a slip can be on now: live (started within MAX_GAME_MS) or upcoming
+    const listed = games.filter(
+      (g) => Date.parse(g.commenceTime) > now - MAX_GAME_MS
+    );
+
     let slip: ReadSlip;
     try {
-      slip = await readSlip(req.user!.id, req.body);
+      slip = await readSlip(req.user!.id, req.body, listed);
     } catch (err) {
       if (err instanceof SlipReadError) {
         res.status(err.status).json({ error: err.message });
@@ -380,16 +404,11 @@ router.post(
     }
 
     try {
-      const sports = await prisma.sport.findMany({
-        where: { active: true },
-        select: { key: true },
-      });
-      const games = (
-        await Promise.all(sports.map((s) => getGames(s.key)))
-      ).flat();
-      const now = Date.now();
-      // The game each leg is on; props printed without teams borrow one
-      const legGames = slip.legs.map((leg) => findGame(games, leg, now));
+      // The game each leg is on: the reader's pick from the list, else by
+      // the printed teams; props with neither borrow the slip's one game
+      const legGames = slip.legs.map(
+        (leg) => gameForCode(listed, leg.game) ?? findGame(listed, leg, now)
+      );
       const known = [...new Set(legGames.filter((g): g is OddsGame => !!g))];
       const gameFor = (i: number) =>
         legGames[i] ?? (known.length === 1 ? known[0] : null);

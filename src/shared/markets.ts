@@ -120,6 +120,11 @@ const FOOTBALL: PickerCategory[] = [
         alt: 'player_rush_yds_alternate',
       },
       { key: 'player_rush_attempts', label: 'Rush Attempts' },
+      {
+        key: 'player_rush_reception_yds',
+        label: 'Rush + Rec Yards',
+        alt: 'player_rush_reception_yds_alternate',
+      },
     ],
   },
   {

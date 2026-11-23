@@ -26,6 +26,12 @@ export const PROP_MARKETS = [
   ),
 ] as [string, ...string[]];
 
+/** A game the reader can put a leg on */
+export type SlipGame = Pick<
+  OddsGame,
+  'sportKey' | 'awayTeam' | 'homeTeam' | 'commenceTime'
+>;
+
 /** One leg as read off the screenshot */
 export const readLegSchema = z.object({
   /** The leg as printed, for "couldn't find" messages */
@@ -38,6 +44,8 @@ export const readLegSchema = z.object({
     'player_prop',
     'other',
   ]),
+  /** Code of the leg's game in the list sent with the picture ("g3") */
+  game: z.string().nullable(),
   /** The matchup the leg is on, as printed */
   awayTeam: z.string().nullable(),
   homeTeam: z.string().nullable(),

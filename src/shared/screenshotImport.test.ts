@@ -16,6 +16,7 @@ import {
 const leg = (over: Partial<ReadLeg>): ReadLeg => ({
   text: 'leg',
   kind: 'other',
+  game: null,
   awayTeam: null,
   homeTeam: null,
   team: null,

@@ -135,6 +135,8 @@ export type StatKey =
   | 'rushYds'
   | 'rushAtt'
   | 'recYds'
+  /** Rushing + receiving yards (football) */
+  | 'rushRecYds'
   | 'receptions'
   | 'tds'
   | 'goals'
@@ -164,6 +166,7 @@ const FOOTBALL_PROPS: Record<string, StatKey> = {
   'Rushing Yards': 'rushYds',
   'Rush Attempts': 'rushAtt',
   'Receiving Yards': 'recYds',
+  'Rush + Rec Yards': 'rushRecYds',
   Receptions: 'receptions',
   'Anytime TD': 'tds',
 };

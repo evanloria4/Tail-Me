@@ -296,6 +296,12 @@ function parseBox(sportKey: string, summary: ApiSummary) {
       })
     )
   );
+  if (!hockey && !basketball) {
+    players.forEach((line) => {
+      // eslint-disable-next-line no-param-reassign
+      line.rushRecYds = (line.rushYds ?? 0) + (line.recYds ?? 0);
+    });
+  }
   if (hockey) {
     players.forEach((line) => {
       // eslint-disable-next-line no-param-reassign
