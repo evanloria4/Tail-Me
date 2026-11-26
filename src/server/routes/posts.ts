@@ -2,6 +2,7 @@ import { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { Prisma } from '../../generated/prisma/client';
 import prisma from '../db';
+import { bookLinksFor } from '../bookLinks';
 import { feedInclude, loadFeedPost, toFeedPosts } from '../feed';
 import { requireAuth } from '../middleware/auth';
 import {
@@ -62,6 +63,12 @@ const PAGE_SIZE = 20;
 /** Odds API event ids we've stored; legs pointing anywhere else drop the link */
 type KnownEvents = Set<string>;
 
+/** Every tail book's link for the pick (from cached odds), for the JSON column */
+function legBookLinks(leg: Parameters<typeof bookLinksFor>[0]) {
+  const links = bookLinksFor(leg);
+  return links ? (links as Prisma.InputJsonValue) : Prisma.DbNull;
+}
+
 function legData(leg: LegInput, order: number, events: KnownEvents) {
   return {
     order,
@@ -76,6 +83,7 @@ function legData(leg: LegInput, order: number, events: KnownEvents) {
     americanOdds: leg.americanOdds,
     bookSelectionId: leg.bookSelectionId ?? null,
     deepLink: leg.deepLink ?? null,
+    bookLinks: legBookLinks(leg),
   };
 }
 
@@ -1376,7 +1384,17 @@ router.post<{ postId: string }>(
                   units,
                   americanOdds,
                   decimalOdds: americanToDecimal(americanOdds),
-                  legs: { create: [{ ...pick, order: 0, line, americanOdds }] },
+                  legs: {
+                    create: [
+                      {
+                        ...pick,
+                        order: 0,
+                        line,
+                        americanOdds,
+                        bookLinks: legBookLinks({ ...pick, line }),
+                      },
+                    ],
+                  },
                 },
               })
         )

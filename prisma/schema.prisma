@@ -234,6 +234,8 @@ model BetLeg {
   /// Book's selection id + single-leg deep link from The Odds API (includeSids / includeLinks)
   bookSelectionId String?
   deepLink        String?
+  /// Each tail book's link + price for this pick, or its game page ({ [book]: { link?, price?, game? } })
+  bookLinks       Json?
   /// Group parlays: whose leg this is (one per person per parlay)
   addedById       String?      @db.Uuid
 

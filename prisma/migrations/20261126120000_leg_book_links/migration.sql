@@ -1,0 +1,1 @@
+ALTER TABLE "BetLeg" ADD COLUMN "bookLinks" JSONB;

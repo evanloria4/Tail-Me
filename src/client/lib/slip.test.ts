@@ -227,6 +227,7 @@ describe('legToSelection / matchesPick', () => {
     line: 197.5,
     americanOdds: -115,
     deepLink: null,
+    bookLinks: null,
     result: 'PENDING' as const,
     actual: null,
     addedBy: null,

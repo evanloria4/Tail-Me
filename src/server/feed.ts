@@ -1,6 +1,6 @@
 import { Prisma } from '../generated/prisma/client';
 import prisma from './db';
-import { FeedPost, MarketKey } from '../shared/posts';
+import { FeedPost, LegBookLinks, MarketKey } from '../shared/posts';
 import { orderReactions, PersonRef, ReactionSummary } from '../shared/social';
 import { currentStreak, POST_TYPES, Streak } from '../shared/stats';
 
@@ -208,6 +208,7 @@ function toFeedPost(
         line: leg.line?.toNumber() ?? null,
         americanOdds: leg.americanOdds,
         deepLink: leg.deepLink,
+        bookLinks: (leg.bookLinks as LegBookLinks | null) ?? null,
         result: leg.result,
         actual: leg.actual?.toNumber() ?? null,
         addedBy: leg.addedBy,

@@ -4,12 +4,18 @@ import { formatAmerican, formatMoney } from '../../shared/odds';
 import {
   BetResult,
   canBeFaded,
+  FeedLeg,
   FeedPost,
   isSameGameLegs,
   isGooseEgg,
 } from '../../shared/posts';
 import timeAgo from '../lib/time';
 import combinedSlipLink from '../../shared/betslip';
+import {
+  TAIL_BOOKS,
+  TAIL_BOOK_NAMES,
+  type TailBook,
+} from '../../shared/markets';
 import useNow from '../lib/useNow';
 import { netColor, signedUnits } from '../lib/statFormat';
 import { betNet } from '../../shared/stats';
@@ -71,11 +77,26 @@ const BOOK_HOMEPAGES: Record<string, string> = {
 type TailPick = {
   id: string;
   title: string;
+  /** The book's own price when it has the exact pick, else the poster's */
   odds: number;
+  /** Adds this exact pick at the book */
   link: string | null;
+  /** The game's page at the book, for a line it doesn't list */
+  game: string | null;
 };
 
-function tailPicks(post: FeedPost): TailPick[] {
+/** Each pick as it stands at `book` (FanDuel legs keep their original link) */
+function tailPicks(post: FeedPost, book: TailBook): TailPick[] {
+  const at = (leg: FeedLeg, fallbackLink: string | null, odds: number) => {
+    const there = leg.bookLinks?.[book];
+    const own = book === post.sportsbook.key ? fallbackLink : null;
+    const link = there?.link ?? own ?? null;
+    return {
+      link,
+      odds: there?.link && there.price != null ? there.price : odds,
+      game: there?.game ?? null,
+    };
+  };
   if (post.type === 'LADDER') {
     return post.bets.map((b) => {
       const leg = b.legs[0];
@@ -83,17 +104,24 @@ function tailPicks(post: FeedPost): TailPick[] {
       return {
         id: b.id,
         title: `${who}${leg.selection} ${leg.line ?? ''}`.trim(),
-        odds: b.americanOdds,
-        link: b.deepLink ?? leg.deepLink,
+        ...at(leg, b.deepLink ?? leg.deepLink, b.americanOdds),
       };
     });
   }
   return post.bets[0].legs.map((l) => ({
     id: l.id,
     title: legText(l).title,
-    odds: l.americanOdds,
-    link: l.deepLink,
+    ...at(l, l.deepLink, l.americanOdds),
   }));
+}
+
+/**
+ * One link that loads the whole bet at `book`, or null: a straight's own
+ * link, or (FanDuel only, the one format verified) every leg on one slip.
+ */
+function oneClickLink(picks: TailPick[], book: TailBook): string | null {
+  if (picks.length === 1) return picks[0].link;
+  return book === 'fanduel' ? combinedSlipLink(picks.map((p) => p.link)) : null;
 }
 
 const tailButtonClass =
@@ -142,12 +170,13 @@ function BackedBadge({
 export type BackAction = 'tail' | 'untail' | 'fade' | 'unfade';
 
 /**
- * Tail: straights, parlays and ladders open every pick straight onto the
- * book's bet slip in one link. Slips without usable links (typed-in, other
- * books) list each pick with its own add link instead. Fade bets against it
- * (no link; it's on the record). One or the other: tailing drops a fade and
- * vice versa. While the slip is open either can be undone, and "Bet again"
- * reopens the book without counting a second tail.
+ * Tail asks which book you use (every time: FanDuel, DraftKings, Fanatics),
+ * then opens the bet there: one link when the whole bet loads at once (a
+ * straight, or every leg at FanDuel), else a list of the picks, each with its
+ * own Add link or, where that book doesn't list the line, its game page.
+ * Fade bets against it (no link; it's on the record). One or the other:
+ * tailing drops a fade and vice versa. While the slip is open either can be
+ * undone, and "Bet again" reopens the chooser without counting a second tail.
  */
 function TailSection({
   post,
@@ -164,54 +193,39 @@ function TailSection({
   verb?: 'Tail' | 'Place it';
   canFade: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  /** Chooser open; `record` = picking a book counts as the tail */
+  const [choosing, setChoosing] = useState<{ record: boolean } | null>(null);
+  /** The book whose pick list is showing */
+  const [listBook, setListBook] = useState<TailBook | null>(null);
   const tailed = post.bets.some((b) => b.tailedByMe);
   const faded = post.fadedByMe;
   // Settled slips keep their tails and fades
   const live = post.bets.some((b) => b.result === 'PENDING');
-  const onTail = (id: string) => onBack(id, 'tail');
-  const picks = tailPicks(post);
-  const book = post.sportsbook.name;
-  const home = BOOK_HOMEPAGES[post.sportsbook.key] ?? null;
-  const linked = picks.every((pk) => pk.link);
-  // One click loads the whole bet: a straight's own link, or for parlays
-  // (group ones too) and ladders one link carrying every leg, which FanDuel
-  // loads onto one slip (a same-game parlay with its own price when parlay
-  // legs share a game; a ladder's rungs land as singles, one per rung).
-  const combined = combinedSlipLink(picks.map((p) => p.link));
-  const oneClick = picks.length === 1 ? (picks[0].link ?? home) : combined;
-  const single = !!oneClick;
 
-  // Opens the book (or the pick list); `record` counts it as a tail
-  const tailControl = (label: string, record: boolean) =>
-    oneClick ? (
-      <a
-        href={oneClick}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={() => record && onTail(post.id)}
-        className={tailButtonClass}
-      >
-        {label} ↗
-      </a>
-    ) : (
-      <button
-        type="button"
-        onClick={() => {
-          setOpen(true);
-          if (record) onTail(post.id);
-        }}
-        className={tailButtonClass}
-      >
-        {label}
-      </button>
-    );
+  const picked = (book: TailBook, record: boolean) => {
+    if (record) onBack(post.id, 'tail');
+    setChoosing(null);
+    setListBook(oneClickLink(tailPicks(post, book), book) ? null : book);
+  };
+
+  const openChooser = (record: boolean) => {
+    setListBook(null);
+    setChoosing((c) => (c ? null : { record }));
+  };
 
   let control: React.ReactNode;
   if (tailed)
     control = (
       <>
-        {live && tailControl('Bet again', false)}
+        {live && (
+          <button
+            type="button"
+            onClick={() => openChooser(false)}
+            className={tailButtonClass}
+          >
+            Bet again
+          </button>
+        )}
         <BackedBadge
           label={verb === 'Tail' ? 'Tailed' : 'Placed'}
           tone="tail"
@@ -240,9 +254,22 @@ function TailSection({
             Fade
           </button>
         )}
-        {tailControl(verb, true)}
+        <button
+          type="button"
+          onClick={() => openChooser(true)}
+          aria-expanded={!!choosing}
+          className={tailButtonClass}
+        >
+          {verb}
+        </button>
       </>
     );
+
+  const listPicks = listBook ? tailPicks(post, listBook) : [];
+  const listName = listBook ? TAIL_BOOK_NAMES[listBook] : '';
+  const home = listBook ? (BOOK_HOMEPAGES[listBook] ?? null) : null;
+  const choiceClass =
+    'rounded-lg border border-gray-700 px-2 py-2 text-center text-sm transition hover:border-emerald-500 hover:bg-emerald-500/10';
 
   return (
     <div>
@@ -250,53 +277,112 @@ function TailSection({
         {children}
         <div className="ml-auto flex items-center gap-2">{control}</div>
       </div>
-      {/* Stays open after tailing so each pick can still be added */}
-      {open && !single && (
-        <div className="mt-3 space-y-2">
-          {linked ? (
-            <>
-              <p className="text-xs text-gray-500">
-                {post.type === 'LADDER'
-                  ? `Each rung is its own bet. Add the ones you want to your ${book} slip.`
-                  : `Add each pick to your ${book} slip. ${book} builds the parlay as you add them.`}
-              </p>
-              <ul className="divide-y divide-gray-800 rounded-lg border border-gray-800">
-                {picks.map((pk) => (
-                  <li key={pk.id} className="flex items-center gap-3 px-3 py-2">
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold">
-                      {pk.title}
-                    </span>
-                    <span className="font-mono text-sm tabular-nums text-gray-400">
-                      {formatAmerican(pk.odds)}
-                    </span>
-                    <a
-                      href={pk.link!}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="rounded-md bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-gray-950 hover:bg-emerald-400"
-                    >
-                      Add ↗
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p className="text-xs text-gray-500">
-              This slip was entered by hand, so its picks can&apos;t be added
-              automatically.{' '}
-              {home && (
+
+      {choosing && (
+        <div className="mt-3 rounded-lg border border-gray-800 p-3">
+          <p className="mb-2 text-xs font-medium text-gray-400">
+            Which book do you use?
+          </p>
+          <div className="grid grid-cols-3 gap-2">
+            {TAIL_BOOKS.map((book) => {
+              const picks = tailPicks(post, book);
+              const oneClick = oneClickLink(picks, book);
+              const found = picks.filter((p) => p.link).length;
+              let hint = `${found} of ${picks.length} lines`;
+              if (found === picks.length) {
+                hint = oneClick ? 'Opens the bet ↗' : 'Add each pick';
+              }
+              const label = (
+                <>
+                  <span className="block font-semibold">
+                    {TAIL_BOOK_NAMES[book]}
+                  </span>
+                  <span className="block text-[11px] text-gray-500">
+                    {hint}
+                  </span>
+                </>
+              );
+              return oneClick ? (
                 <a
-                  href={home}
+                  key={book}
+                  href={oneClick}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="font-semibold text-emerald-400 hover:underline"
+                  onClick={() => picked(book, choosing.record)}
+                  className={choiceClass}
                 >
-                  Open {book} ↗
+                  {label}
                 </a>
-              )}
-            </p>
-          )}
+              ) : (
+                <button
+                  key={book}
+                  type="button"
+                  onClick={() => picked(book, choosing.record)}
+                  className={choiceClass}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Stays open after tailing so each pick can still be added */}
+      {listBook && (
+        <div className="mt-3 space-y-2">
+          <p className="text-xs text-gray-500">
+            {post.type === 'LADDER'
+              ? `Each rung is its own bet. Add the ones you want to your ${listName} slip.`
+              : `Add each pick to your ${listName} slip. ${listName} builds the parlay as you add them.`}
+          </p>
+          <ul className="divide-y divide-gray-800 rounded-lg border border-gray-800">
+            {listPicks.map((pk) => {
+              const href = pk.link ?? pk.game ?? home;
+              let action = 'Open ↗';
+              if (pk.link) action = 'Add ↗';
+              else if (pk.game) action = 'Game ↗';
+              return (
+                <li key={pk.id} className="flex items-center gap-3 px-3 py-2">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">
+                      {pk.title}
+                    </span>
+                    {!pk.link && (
+                      <span className="block text-[11px] text-amber-400">
+                        {listName} doesn&apos;t list this line. Find it on the
+                        game page.
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-mono text-sm tabular-nums text-gray-400">
+                    {formatAmerican(pk.odds)}
+                  </span>
+                  {href && (
+                    <a
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+                        pk.link
+                          ? 'bg-emerald-500 text-gray-950 hover:bg-emerald-400'
+                          : 'border border-gray-700 text-gray-300 hover:bg-gray-800'
+                      }`}
+                    >
+                      {action}
+                    </a>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <button
+            type="button"
+            onClick={() => setListBook(null)}
+            className="text-xs font-medium text-gray-500 hover:text-gray-300"
+          >
+            Close
+          </button>
         </div>
       )}
     </div>

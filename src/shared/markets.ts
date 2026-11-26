@@ -42,6 +42,21 @@ export const GAME_MARKETS = ['h2h', 'spreads', 'totals'] as const;
 /** The one sportsbook live odds (and so picked slips) come from, for now */
 export const LIVE_ODDS_BOOK = 'fanduel';
 
+/**
+ * Books a tailer can open a pick at (Tail asks which). Their odds ride along
+ * in the picker's calls for free; each leg keeps every book's own link
+ * (`BetLeg.bookLinks`). BetMGM and Caesars are left out: their links need
+ * the bettor's state.
+ */
+export const TAIL_BOOKS = ['fanduel', 'draftkings', 'fanatics'] as const;
+export type TailBook = (typeof TAIL_BOOKS)[number];
+
+export const TAIL_BOOK_NAMES: Record<TailBook, string> = {
+  fanduel: 'FanDuel',
+  draftkings: 'DraftKings',
+  fanatics: 'Fanatics',
+};
+
 export type PickerMarket = {
   key: string;
   label: string;

@@ -1,7 +1,8 @@
 // The Odds API client with an in-memory cache. Credits are scarce (shared key),
 // so game lines are cached per league, and event markets are cached per market
 // so a category only pays for what isn't cached yet. Odds come from one book
-// (LIVE_ODDS_BOOK) for now.
+// (LIVE_ODDS_BOOK) for now; the other tail books (TAIL_BOOKS) ride along in
+// the same calls for free, so tailers can open the pick at their own book.
 import { AsyncLocalStorage } from 'async_hooks';
 import axios, { isAxiosError } from 'axios';
 import fs from 'fs';
@@ -13,7 +14,7 @@ import type {
   OddsGame,
   OddsOutcome,
 } from '../shared/markets';
-import { gameMarkets, LIVE_ODDS_BOOK } from '../shared/markets';
+import { GAME_MARKETS, gameMarkets, TAIL_BOOKS } from '../shared/markets';
 import { siteDayKey } from '../shared/time';
 
 const BASE_URL = 'https://api.the-odds-api.com/v4';
@@ -55,6 +56,21 @@ type ApiEvent = {
 type Entry<T> = { expires: number; value: Promise<T> };
 const cache = new Map<string, Entry<unknown>>();
 
+/**
+ * Loaded values, readable without awaiting (`cachedOdds`). Kept up to an hour
+ * past expiry: book links stay good long after their prices go stale.
+ */
+const loaded = new Map<string, { expires: number; value: unknown }>();
+const LOADED_GRACE = 60 * 60_000;
+
+function remember(key: string, expires: number, value: unknown) {
+  loaded.set(key, { expires, value });
+  if (loaded.size > 2000) {
+    const cutoff = Date.now() - LOADED_GRACE;
+    loaded.forEach((v, k) => v.expires < cutoff && loaded.delete(k));
+  }
+}
+
 const diskFile = (key: string) =>
   path.join(DISK_DIR, `${key.replace(/[^a-z0-9_-]/gi, '_')}.json`);
 
@@ -74,10 +90,20 @@ function peek<T>(key: string): Entry<T> | undefined {
       value: Promise.resolve(saved.value),
     };
     cache.set(key, entry);
+    remember(key, saved.expires, saved.value);
     return entry;
   } catch {
     return undefined;
   }
+}
+
+/** A loaded value, fresh or under an hour stale, without fetching */
+function loadedValue<T>(key: string): T | undefined {
+  if (!loaded.has(key)) peek(key); // dev: pulls it off disk
+  const hit = loaded.get(key);
+  return hit && hit.expires + LOADED_GRACE > Date.now()
+    ? (hit.value as T)
+    : undefined;
 }
 
 function cached<T>(key: string, ttl: number, load: () => Promise<T>) {
@@ -87,7 +113,7 @@ function cached<T>(key: string, ttl: number, load: () => Promise<T>) {
   const value = load();
   cache.set(key, { expires, value });
   // Never cache a failure
-  value.catch(() => cache.delete(key));
+  value.then((v) => remember(key, expires, v)).catch(() => cache.delete(key));
   if (DEV) {
     value
       .then((v) =>
@@ -190,8 +216,8 @@ export function getCreditBalance(): Promise<CreditBalance | null> {
   });
 }
 
-/** Books live odds come from (`bookmakers` param). Adding up to 10 costs nothing extra. */
-const bookmakerKeys = async () => LIVE_ODDS_BOOK;
+/** Books odds come from (`bookmakers` param). Up to 10 cost the same as one. */
+const bookmakerKeys = async () => TAIL_BOOKS.join(',');
 
 function toOutcome(o: ApiOutcome): OddsOutcome {
   return {
@@ -309,4 +335,50 @@ export async function getEventMarkets(
     });
   });
   return { eventId, books };
+}
+
+export type CachedOdds = {
+  /** Each book's page for the game */
+  eventLinks: Record<string, string>;
+  /** book -> market key -> outcomes */
+  byBook: Record<string, Record<string, OddsOutcome[]>>;
+};
+
+/**
+ * Whatever of `marketKeys` is already cached for one game, every book, from
+ * memory only: never fetches, so it costs no credits. Game lines come from
+ * the league's game list, the rest from per-market slices.
+ */
+export function cachedOdds(
+  sportKey: string,
+  eventId: string,
+  marketKeys: string[]
+): CachedOdds {
+  const out: CachedOdds = { eventLinks: {}, byBook: {} };
+  const add = (book: string, market: string, outcomes: OddsOutcome[]) => {
+    out.byBook[book] ??= {};
+    out.byBook[book][market] = outcomes;
+  };
+  const game = loadedValue<OddsGame[]>(`games:${sportKey}`)?.find(
+    (g) => g.id === eventId
+  );
+  if (game) {
+    Object.entries(game.books).forEach(([book, odds]) => {
+      if (odds.link) out.eventLinks[book] = odds.link;
+      marketKeys
+        .filter((m) => odds.markets[m])
+        .forEach((m) => add(book, m, odds.markets[m]));
+    });
+  }
+  marketKeys
+    .filter((m) => !(GAME_MARKETS as readonly string[]).includes(m))
+    .forEach((m) => {
+      const slice = loadedValue<MarketSlice>(`event:${eventId}:${m}`);
+      if (!slice) return;
+      Object.entries(slice.eventLinks).forEach(([book, link]) => {
+        out.eventLinks[book] ??= link;
+      });
+      Object.entries(slice.byBook).forEach(([book, os]) => add(book, m, os));
+    });
+  return out;
 }

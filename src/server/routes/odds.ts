@@ -9,6 +9,7 @@ import {
 } from '../odds';
 import {
   LIVE_ODDS_BOOK,
+  type BookOdds,
   OddsGame,
   gameMarkets,
   OddsOutcome,
@@ -71,14 +72,19 @@ function sendOddsError(res: import('express').Response, err: unknown) {
   throw err;
 }
 
-/** Games with spreads, totals and moneylines for every book */
+/** Only the picker's book goes to the browser; the rest are for tail links */
+const pickerBook = (books: Record<string, BookOdds>) =>
+  books[LIVE_ODDS_BOOK] ? { [LIVE_ODDS_BOOK]: books[LIVE_ODDS_BOOK] } : {};
+
+/** Games with spreads, totals and moneylines */
 router.get<{ sportKey: string }>('/:sportKey/games', async (req, res) => {
   if (!(await isActiveSport(req.params.sportKey))) {
     res.status(404).json({ error: 'Unknown sport' });
     return;
   }
   try {
-    res.json(await getGames(req.params.sportKey));
+    const games = await getGames(req.params.sportKey);
+    res.json(games.map((g) => ({ ...g, books: pickerBook(g.books) })));
   } catch (err) {
     sendOddsError(res, err);
   }
@@ -112,7 +118,8 @@ router.get<{ sportKey: string; eventId: string }>(
       return;
     }
     try {
-      res.json(await getEventMarkets(sportKey, eventId, markets));
+      const odds = await getEventMarkets(sportKey, eventId, markets);
+      res.json({ ...odds, books: pickerBook(odds.books) });
     } catch (err) {
       sendOddsError(res, err);
     }

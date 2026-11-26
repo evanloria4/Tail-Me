@@ -240,6 +240,14 @@ export function groupResult(legs: BetResult[]): BetResult {
 
 export type BetResult = 'PENDING' | 'WON' | 'LOST' | 'PUSH' | 'VOID';
 
+/**
+ * One leg at one book: its add-to-betslip link and price when that book has
+ * the exact pick, else just the game's page there (`game`).
+ */
+export type BookLink = { link?: string; price?: number; game?: string };
+/** Book key (`TAIL_BOOKS`) -> the leg there */
+export type LegBookLinks = Record<string, BookLink>;
+
 export type FeedLeg = {
   id: string;
   sportKey: string;
@@ -251,6 +259,8 @@ export type FeedLeg = {
   line: number | null;
   americanOdds: number;
   deepLink: string | null;
+  /** The pick at each tail book, found when it was posted (null on older legs) */
+  bookLinks: LegBookLinks | null;
   /** The game (null on old typed-in legs), when it starts, and if it's over */
   eventId: string | null;
   startsAt: string | null;
