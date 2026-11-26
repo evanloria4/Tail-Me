@@ -24,6 +24,7 @@ import {
   canAddRung,
   canBeFaded,
   canEditSlip,
+  changeGroupLegSchema,
   createPostSchema,
   CreatePostInput,
   DELETE_GRACE_MINUTES,
@@ -723,7 +724,56 @@ async function repriceGroup(tx: Tx, betId: string) {
 /** Someone else's leg is already on that market */
 class LegTakenError extends Error {}
 
-/** Add your one leg to an open group parlay */
+/**
+ * One leg per market: no repeats, other sides or other lines (FanDuel won't
+ * parlay them). Read inside the transaction so a join a moment ago counts.
+ * `exceptLegId` is the leg being swapped out, which can't clash with itself.
+ */
+async function assertMarketFree(
+  tx: Tx,
+  betId: string,
+  leg: LegInput,
+  exceptLegId?: string
+) {
+  const slot = legMarketSlot(leg);
+  const clash = (
+    await tx.betLeg.findMany({
+      where: { betId, ...(exceptLegId ? { id: { not: exceptLegId } } : {}) },
+      select: {
+        eventId: true,
+        eventLabel: true,
+        marketKey: true,
+        marketLabel: true,
+        playerName: true,
+        addedBy: { select: { fullName: true } },
+      },
+    })
+  ).find((l) => legMarketSlot(l) === slot);
+  if (clash) {
+    throw new LegTakenError(
+      `${legMarketName(clash)} is already ${
+        clash.addedBy?.fullName ?? 'someone'
+      }'s leg. Pick something else.`
+    );
+  }
+}
+
+/** Why a leg can't go on this group parlay (SGP game, sport), or null */
+async function groupLegError(
+  group: NonNullable<Awaited<ReturnType<typeof findGroup>>>,
+  leg: LegInput
+) {
+  if (group.groupEventId && leg.eventId !== group.groupEventId) {
+    return `This one is a ${group.groupEventLabel} SGP`;
+  }
+  if (!(await sportsAreActive([leg]))) return 'Unknown sport';
+  return null;
+}
+
+/**
+ * Add your one leg to an open group parlay. Admins can add one for someone
+ * else (`forUserId`); it goes on with that person's name.
+ */
 router.post<{ postId: string }>(
   '/:postId/legs',
   requireAuth,
@@ -735,8 +785,16 @@ router.post<{ postId: string }>(
         .json({ error: parsed.error.issues[0]?.message ?? 'Invalid leg' });
       return;
     }
-    const { leg } = parsed.data;
+    const { leg, forUserId } = parsed.data;
     const userId = req.user!.id;
+    const ownerId = forUserId ?? userId;
+    const onBehalf = ownerId !== userId;
+    if (onBehalf && !req.user!.isAdmin) {
+      res
+        .status(403)
+        .json({ error: 'Only admins can add a leg for someone else' });
+      return;
+    }
     const group = await findGroup(req.params.postId);
     if (!group) {
       res.status(404).json({ error: 'Group parlay not found' });
@@ -746,52 +804,41 @@ router.post<{ postId: string }>(
       res.status(400).json({ error: 'This group parlay is locked' });
       return;
     }
+    let ownerName = 'You';
+    if (onBehalf) {
+      const owner = await prisma.user.findUnique({
+        where: { id: ownerId },
+        select: { fullName: true },
+      });
+      if (!owner) {
+        res.status(404).json({ error: 'That person isn’t a member' });
+        return;
+      }
+      ownerName = owner.fullName;
+    }
     const bet = group.bets[0];
-    if (bet.legs.some((l) => l.addedById === userId)) {
-      res.status(409).json({ error: 'You already have a leg in this one' });
+    if (bet.legs.some((l) => l.addedById === ownerId)) {
+      res.status(409).json({
+        error: onBehalf
+          ? `${ownerName} already has a leg in this one`
+          : 'You already have a leg in this one',
+      });
       return;
     }
     if (bet.legs.length >= GROUP_MAX_LEGS) {
       res.status(400).json({ error: `It's full at ${GROUP_MAX_LEGS} legs` });
       return;
     }
-    if (group.groupEventId && leg.eventId !== group.groupEventId) {
-      res
-        .status(400)
-        .json({ error: `This one is a ${group.groupEventLabel} SGP` });
-      return;
-    }
-    if (!(await sportsAreActive([leg]))) {
-      res.status(400).json({ error: 'Unknown sport' });
+    const legError = await groupLegError(group, leg);
+    if (legError) {
+      res.status(400).json({ error: legError });
       return;
     }
 
     const events = await knownEvents(eventIdsOf([leg]));
     try {
       await prisma.$transaction(async (tx) => {
-        // One leg per market: no repeats, other sides or other lines (FanDuel
-        // won't parlay them). Read in here so a join a moment ago counts.
-        const slot = legMarketSlot(leg);
-        const clash = (
-          await tx.betLeg.findMany({
-            where: { betId: bet.id },
-            select: {
-              eventId: true,
-              eventLabel: true,
-              marketKey: true,
-              marketLabel: true,
-              playerName: true,
-              addedBy: { select: { fullName: true } },
-            },
-          })
-        ).find((l) => legMarketSlot(l) === slot);
-        if (clash) {
-          throw new LegTakenError(
-            `${legMarketName(clash)} is already ${
-              clash.addedBy?.fullName ?? 'someone'
-            }'s leg. Pick something else.`
-          );
-        }
+        await assertMarketFree(tx, bet.id, leg);
         const last = await tx.betLeg.aggregate({
           where: { betId: bet.id },
           _max: { order: true },
@@ -800,7 +847,7 @@ router.post<{ postId: string }>(
           data: {
             ...legData(leg, (last._max.order ?? -1) + 1, events),
             betId: bet.id,
-            addedById: userId,
+            addedById: ownerId,
           },
         });
         await repriceGroup(tx, bet.id);
@@ -818,7 +865,86 @@ router.post<{ postId: string }>(
       throw err;
     }
     res.status(201).json(await loadFeedPost(group.id, userId));
-    noticeGroupJoin(group.id, userId);
+    noticeGroupJoin(group.id, ownerId);
+  }
+);
+
+/**
+ * Swap a leg for a different pick while it's open: your own, or anyone's as
+ * an admin. It keeps its owner and place in the list.
+ */
+router.put<{ postId: string; legId: string }>(
+  '/:postId/legs/:legId',
+  requireAuth,
+  async (req, res) => {
+    const parsed = changeGroupLegSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res
+        .status(400)
+        .json({ error: parsed.error.issues[0]?.message ?? 'Invalid leg' });
+      return;
+    }
+    const { leg } = parsed.data;
+    const userId = req.user!.id;
+    const group = await findGroup(req.params.postId);
+    const old = group?.bets[0].legs.find((l) => l.id === req.params.legId);
+    if (!group || !old) {
+      res.status(404).json({ error: 'Leg not found' });
+      return;
+    }
+    if (old.addedById !== userId && !req.user!.isAdmin) {
+      res.status(403).json({ error: 'That isn’t your leg' });
+      return;
+    }
+    if (groupIsLocked(group)) {
+      res.status(400).json({ error: 'This group parlay is locked' });
+      return;
+    }
+    const legError = await groupLegError(group, leg);
+    if (legError) {
+      res.status(400).json({ error: legError });
+      return;
+    }
+
+    const bet = group.bets[0];
+    const events = await knownEvents(eventIdsOf([leg]));
+    try {
+      await prisma.$transaction(async (tx) => {
+        await assertMarketFree(tx, bet.id, leg, old.id);
+        await tx.betLeg.update({
+          where: { id: old.id },
+          data: {
+            ...legData(leg, old.order, events),
+            // A fresh pick starts ungraded
+            result: 'PENDING',
+            gradedBy: null,
+            actual: null,
+          },
+        });
+        const overall = groupResult(
+          bet.legs.map((l) => (l.id === old.id ? 'PENDING' : l.result))
+        );
+        await tx.bet.update({
+          where: { id: bet.id },
+          data: {
+            result: overall,
+            settledAt: overall === 'PENDING' ? null : undefined,
+          },
+        });
+        await repriceGroup(tx, bet.id);
+      });
+    } catch (err) {
+      if (err instanceof LegTakenError) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
+      if (isUniqueViolation(err)) {
+        res.status(409).json({ error: 'Someone just took that. Try again.' });
+        return;
+      }
+      throw err;
+    }
+    res.json(await loadFeedPost(group.id, userId));
   }
 );
 

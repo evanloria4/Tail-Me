@@ -56,4 +56,20 @@ router.get('/credits', async (_req, res) => {
   res.json(body);
 });
 
+/** Everyone, A-Z: who an admin can add a group parlay leg for */
+router.get('/users', async (_req, res) => {
+  res.json(
+    await prisma.user.findMany({
+      select: {
+        id: true,
+        username: true,
+        fullName: true,
+        avatarUrl: true,
+        avatarColor: true,
+      },
+      orderBy: { fullName: 'asc' },
+    })
+  );
+});
+
 export default router;

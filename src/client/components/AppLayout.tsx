@@ -230,8 +230,14 @@ export default function AppLayout() {
     setComposerOpen(false);
     setFeedVersion((v) => v + 1);
     // A new leg updates a slip already on screen; stay put
-    if (kind === 'leg') {
-      toast('Your leg is in');
+    if (kind === 'leg' || kind === 'leg-for' || kind === 'leg-changed') {
+      toast(
+        {
+          leg: 'Your leg is in',
+          'leg-for': 'Leg added',
+          'leg-changed': 'Leg changed',
+        }[kind]
+      );
       return;
     }
     navigate('/');

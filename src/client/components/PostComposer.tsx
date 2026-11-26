@@ -56,7 +56,8 @@ function Composer({
 
   let title = 'New slip';
   if (edit) title = 'Edit slip';
-  else if (group?.kind === 'join') title = 'Add your leg';
+  else if (join?.change) title = 'Change leg';
+  else if (group?.kind === 'join') title = 'Add a leg';
   else if (group) title = 'New group parlay';
 
   return (

@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import api, { apiErrorMessage } from '../lib/api';
+import { useAuth } from '../auth/AuthProvider';
 import { Selection, selectionTitle, toLeg } from '../lib/slip';
 import { formatAmerican } from '../../shared/odds';
 import {
+  changeGroupLegSchema,
   createPostSchema,
   GROUP_MAX_LOCK_DAYS,
   joinGroupSchema,
@@ -26,11 +28,40 @@ export type JoinTarget = {
   game: GroupGame | null;
   /** Markets other legs already hold (`legMarketSlot`) -> whose leg */
   taken: Record<string, string>;
+  /** People who already have a leg (admins pick whose leg it is from the rest) */
+  joinedIds: string[];
+  /** Swapping an existing leg for a new pick instead of adding one */
+  change?: { legId: string; ownerName: string | null; mine: boolean };
 };
 
 export type GroupMode = { kind: 'start' } | ({ kind: 'join' } & JoinTarget);
 
-export type PostedKind = 'slip' | 'group' | 'leg';
+export type PostedKind = 'slip' | 'group' | 'leg' | 'leg-for' | 'leg-changed';
+
+type Member = { id: string; fullName: string };
+
+/** Admins adding a leg: everyone without one yet, A-Z */
+function useOpenMembers(enabled: boolean, joinedIds: string[]) {
+  const [members, setMembers] = useState<Member[] | null>(null);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let live = true;
+    api
+      .get<Member[]>('/admin/users')
+      .then(({ data }) => {
+        if (live) setMembers(data.filter((m) => !joinedIds.includes(m.id)));
+      })
+      .catch(() => {
+        if (live) setMembers([]);
+      });
+    return () => {
+      live = false;
+    };
+    // joinedIds is fixed for the composer's life
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled]);
+  return members;
+}
 
 /** Lock at your game's start when it's far enough off, else in three hours */
 function defaultDeadline(sel: Selection): Date {
@@ -64,6 +95,20 @@ export default function GroupReview({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const starting = mode.kind === 'start';
+  const { profile } = useAuth();
+  const change = mode.kind === 'join' ? mode.change : undefined;
+  const joinedIds = mode.kind === 'join' ? mode.joinedIds : [];
+  // Admins adding (not swapping) a leg can put it in someone else's name
+  const choosingOwner = mode.kind === 'join' && !change && !!profile?.isAdmin;
+  const members = useOpenMembers(choosingOwner, joinedIds);
+  const meJoined = !!profile && joinedIds.includes(profile.id);
+  const [ownerPick, setOwnerPick] = useState<string>('');
+  // Default to yourself while you're out, else the first person without one
+  const ownerId =
+    ownerPick ||
+    (meJoined ? (members?.find((m) => m.id !== profile?.id)?.id ?? '') : '');
+  const forOther = choosingOwner && !!ownerId && ownerId !== profile?.id;
+  const ownerName = members?.find((m) => m.id === ownerId)?.fullName;
   const now = new Date();
   const latest = new Date(now.getTime() + GROUP_MAX_LOCK_DAYS * 86400_000);
 
@@ -94,15 +139,34 @@ export default function GroupReview({
         setSubmitting(true);
         await api.post('/posts', parsed.data);
         onPosted('group');
+      } else if (change) {
+        const parsed = changeGroupLegSchema.safeParse({ leg });
+        if (!parsed.success) {
+          setError(parsed.error.issues[0].message);
+          return;
+        }
+        setSubmitting(true);
+        await api.put(
+          `/posts/${mode.postId}/legs/${change.legId}`,
+          parsed.data
+        );
+        onPosted('leg-changed');
       } else {
-        const parsed = joinGroupSchema.safeParse({ leg });
+        if (choosingOwner && meJoined && !forOther) {
+          setError('Pick whose leg this is');
+          return;
+        }
+        const parsed = joinGroupSchema.safeParse({
+          leg,
+          forUserId: forOther ? ownerId : undefined,
+        });
         if (!parsed.success) {
           setError(parsed.error.issues[0].message);
           return;
         }
         setSubmitting(true);
         await api.post(`/posts/${mode.postId}/legs`, parsed.data);
-        onPosted('leg');
+        onPosted(forOther ? 'leg-for' : 'leg');
       }
     } catch (err) {
       setError(apiErrorMessage(err, 'Could not save your leg'));
@@ -124,7 +188,12 @@ export default function GroupReview({
 
         <div className="rounded-xl border border-gray-800 px-4 py-3">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
-            Your leg
+            {(change &&
+              !change.mine &&
+              `${change.ownerName ?? 'Their'}'s new leg`) ||
+              (change && 'Your new leg') ||
+              (forOther && `${ownerName}'s leg`) ||
+              'Your leg'}
           </p>
           <div className="mt-1 flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -209,10 +278,41 @@ export default function GroupReview({
             </label>
           </>
         ) : (
-          <p className="text-sm text-gray-400">
-            This leg goes on the group parlay with your name on it. You can take
-            it back out until it locks.
-          </p>
+          <>
+            {choosingOwner && (
+              <label htmlFor="group-owner" className="block">
+                <span className="mb-1 block text-xs font-medium text-gray-400">
+                  Whose leg (admin)
+                </span>
+                <select
+                  id="group-owner"
+                  value={ownerId}
+                  disabled={!members}
+                  onChange={(e) => setOwnerPick(e.target.value)}
+                  className={inputClass}
+                >
+                  {!members && <option value="">Loading…</option>}
+                  {members && meJoined && !ownerId && (
+                    <option value="">Everyone has a leg</option>
+                  )}
+                  {members?.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id === profile?.id
+                        ? `${m.fullName} (you)`
+                        : m.fullName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <p className="text-sm text-gray-400">
+              {(change &&
+                'This pick replaces the old one in the same spot. It can be changed or taken out until it locks.') ||
+                (forOther &&
+                  `This leg goes on the group parlay with ${ownerName}'s name on it. They can change it or take it out until it locks.`) ||
+                'This leg goes on the group parlay with your name on it. You can change it or take it out until it locks.'}
+            </p>
+          </>
         )}
       </div>
 
@@ -228,7 +328,11 @@ export default function GroupReview({
           className="w-full rounded-lg bg-emerald-500 px-5 py-2.5 font-semibold text-gray-950 transition hover:bg-emerald-400 disabled:opacity-50"
         >
           {submitting && 'Saving…'}
-          {!submitting && (starting ? 'Start group parlay' : 'Add my leg')}
+          {!submitting &&
+            ((starting && 'Start group parlay') ||
+              (change && 'Save new leg') ||
+              (forOther && `Add ${ownerName?.split(' ')[0]}'s leg`) ||
+              'Add my leg')}
         </button>
       </div>
     </form>

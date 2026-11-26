@@ -17,6 +17,7 @@ import {
 } from '../../shared/posts';
 import type { BetResult, FeedLeg, FeedPost } from '../../shared/posts';
 import { useLayout } from './AppLayout';
+import type { JoinTarget } from './GroupReview';
 import UserAvatar from './UserAvatar';
 import {
   BookChip,
@@ -53,6 +54,32 @@ export const groupLocked = (post: FeedPost) =>
   !!post.group && isGroupLocked(post.group);
 
 const firstName = (fullName: string) => fullName.split(' ')[0];
+
+/** What the picker needs to add a leg, or (`change`) swap one out */
+function joinTarget(
+  post: FeedPost,
+  change?: { leg: FeedLeg; mine: boolean }
+): JoinTarget {
+  const { legs } = post.bets[0];
+  return {
+    postId: post.id,
+    game: post.group?.game ?? null,
+    // The leg being swapped doesn't block its own market
+    taken: Object.fromEntries(
+      legs
+        .filter((l) => l.id !== change?.leg.id)
+        .map((l) => [legMarketSlot(l), l.addedBy?.fullName ?? 'Someone'])
+    ),
+    joinedIds: legs.flatMap((l) => (l.addedBy ? [l.addedBy.id] : [])),
+    change: change && {
+      legId: change.leg.id,
+      ownerName: change.leg.addedBy
+        ? firstName(change.leg.addedBy.fullName)
+        : null,
+      mine: change.mine,
+    },
+  };
+}
 
 /**
  * A graded leg's one indicator: a green check for a hit, a red X for a miss,
@@ -105,14 +132,18 @@ function LegControl({
   leg,
   canSettle,
   canRemove,
+  canChange,
   onSettle,
   onRemove,
+  onChange,
 }: {
   leg: FeedLeg;
   canSettle: boolean;
   canRemove: boolean;
+  canChange: boolean;
   onSettle: (result: BetResult) => void;
   onRemove: () => void;
+  onChange: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const style = `rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide ${RESULT_STYLES[leg.result]}`;
@@ -167,15 +198,28 @@ function LegControl({
       </span>
     );
   }
-  if (canRemove) {
+  if (canRemove || canChange) {
     return (
-      <button
-        type="button"
-        onClick={onRemove}
-        className="text-xs font-medium text-gray-500 hover:text-red-400"
-      >
-        Remove
-      </button>
+      <span className="flex items-center gap-3">
+        {canChange && (
+          <button
+            type="button"
+            onClick={onChange}
+            className="text-xs font-medium text-gray-500 hover:text-emerald-400"
+          >
+            Change
+          </button>
+        )}
+        {canRemove && (
+          <button
+            type="button"
+            onClick={onRemove}
+            className="text-xs font-medium text-gray-500 hover:text-red-400"
+          >
+            Remove
+          </button>
+        )}
+      </span>
     );
   }
   return <ResultMark result={leg.result} />;
@@ -298,6 +342,7 @@ export function GroupSlip({
   handlers: GroupHandlers;
 }) {
   const { profile } = useAuth();
+  const { openComposer } = useLayout();
   const bet = post.bets[0];
   const group = post.group!;
   const locked = groupLocked(post);
@@ -418,8 +463,10 @@ export function GroupSlip({
                   leg={leg}
                   canSettle={locked && canEdit}
                   canRemove={!locked && canEdit && bet.legs.length > 1}
+                  canChange={!locked && (mine || !!profile?.isAdmin)}
                   onSettle={(r) => handlers.settleLeg(post.id, leg.id, r)}
                   onRemove={() => handlers.removeLeg(post.id, leg.id)}
+                  onChange={() => openComposer(joinTarget(post, { leg, mine }))}
                 />
               </div>
             </TimelineRow>
@@ -468,26 +515,28 @@ export function GroupActions({
   let join: React.ReactNode;
   if (joined) {
     join = (
-      <span className={`${actionClass} bg-emerald-500/15 text-emerald-400`}>
-        ✓ You&apos;re in
-      </span>
+      <>
+        {/* Admins can still add legs for friends who aren't in yet */}
+        {profile?.isAdmin && (
+          <button
+            type="button"
+            onClick={() => openComposer(joinTarget(post))}
+            title="Add a leg for someone else"
+            className={`${actionClass} border border-gray-700 text-gray-300 hover:bg-gray-800`}
+          >
+            + Add a leg
+          </button>
+        )}
+        <span className={`${actionClass} bg-emerald-500/15 text-emerald-400`}>
+          ✓ You&apos;re in
+        </span>
+      </>
     );
   } else {
     join = (
       <button
         type="button"
-        onClick={() =>
-          openComposer({
-            postId: post.id,
-            game: post.group?.game ?? null,
-            taken: Object.fromEntries(
-              post.bets[0].legs.map((l) => [
-                legMarketSlot(l),
-                l.addedBy?.fullName ?? 'Someone',
-              ])
-            ),
-          })
-        }
+        onClick={() => openComposer(joinTarget(post))}
         className={`${actionClass} bg-emerald-500 text-gray-950 hover:bg-emerald-400`}
       >
         + Add your leg

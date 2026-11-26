@@ -171,7 +171,17 @@ export const groupLockAtSchema = z.object({
   lockAt: z.iso.datetime({ offset: true }),
 });
 
-export const joinGroupSchema = z.object({ leg: legSchema });
+/**
+ * Adding a leg to an open group parlay. `forUserId` (admins only) adds it on
+ * someone else's behalf, with their name on it.
+ */
+export const joinGroupSchema = z.object({
+  leg: legSchema,
+  forUserId: z.string().min(1).optional(),
+});
+
+/** Swapping a leg on an open group parlay for another pick (same owner) */
+export const changeGroupLegSchema = z.object({ leg: legSchema });
 
 /** The book's own price for the locked slip (same-game parlays price below the legs multiplied) */
 export const groupPriceSchema = z.object({ americanOdds });
