@@ -306,18 +306,40 @@ export async function refreshLiveScores(now = new Date()) {
   );
 }
 
+/**
+ * A run stuck past this is abandoned so the next tick can start. Without it,
+ * one request that never answers (a push service, a dead database socket)
+ * left `running` set and stopped grading and live scores until a restart.
+ */
+const RUN_TIMEOUT = 5 * 60_000;
+
+/** Rejects if `work` hasn't settled within `ms` (the work itself carries on) */
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`timed out after ${ms / 1000}s`)),
+      ms
+    );
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** Runs the grader shortly after boot, then every INTERVAL */
 export function startGrader() {
   if (process.env.DISABLE_GRADER === 'true') return;
   let running = false;
+  const run = async () => {
+    const { graded, bets } = await runGrading();
+    if (graded) console.log(`Grading: ${graded} legs, ${bets} bets settled`);
+    await refreshLiveScores();
+    await sendGroupReminders();
+  };
   const tick = async () => {
     if (running) return;
     running = true;
     try {
-      const { graded, bets } = await runGrading();
-      if (graded) console.log(`Grading: ${graded} legs, ${bets} bets settled`);
-      await refreshLiveScores();
-      await sendGroupReminders();
+      await withTimeout(run(), RUN_TIMEOUT);
     } catch (err) {
       console.error('Grading run failed', err);
     } finally {
